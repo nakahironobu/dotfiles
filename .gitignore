@@ -35,3 +35,5 @@ home/.config/tmux/plugins/
 home/.config/herdr/*
 !home/.config/herdr/config.toml
 home/.claude/skills/synced/
+tools/reader-capture/crop_black_borders
+tools/reader-capture/page_click
