@@ -2,7 +2,10 @@
 
 ## 環境（マシン構成）
 
-- **開発機は2台**：**Mac mini M4** と **Mac mini M1**。dotfiles（`nakahironobu/dotfiles`）と Claude 横断設定はこの2台で共有する。
+- **開発と常時稼働は Ubuntu**（hiro-ubuntu・192.168.0.25）。開発は `~/Projects/Dev/`、稼働中のアプリは `~/Projects/Server/`（systemd）、旧物は `~/Projects/_old/`。常時起動で、外出時は Remote Control で外から操作する。`~/Projects` は毎晩3時に Synology（NetBackup）へバックアップ。
+- **M4 は計算役（文字起こし）**：mlx-whisper など Apple Silicon が要る処理だけを担う。`~/Projects` は `record_videos` 以外を持たない（2026-11-29 整理）。
+- **録画は M1** で行う。
+- dotfiles（`nakahironobu/dotfiles`）と Claude 横断設定（CLAUDE.md・skills）は Ubuntu・M4・M1 で共有する。ただし `~/.claude/settings.json` は Mac 専用の設定を含むため、Ubuntu ではリンクせず独自に持つ。
 - **iMac は開発に使わない**：子供の閲覧用。SSD 容量が大きいので Google Drive 共有フォルダの「置き場」として使っているだけ。
   - Google Drive の「その他のパソコン/マイ iMac/…」は、その iMac のバックアップ鏡＝**単なるストレージ**であって開発機ではない（だから他機から書込み・移動・削除しないルールが効く。元データの集約はコピーで、削除は iMac 本人で）。
 

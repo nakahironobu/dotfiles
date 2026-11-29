@@ -34,3 +34,4 @@ home/.config/tmux/plugins/
 # herdr のランタイム生成物（config.toml だけ管理する）
 home/.config/herdr/*
 !home/.config/herdr/config.toml
+home/.claude/skills/synced/

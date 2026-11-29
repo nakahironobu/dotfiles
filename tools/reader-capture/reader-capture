@@ -6,8 +6,10 @@ set -euo pipefail
 # 会話形式で「Kindle」「Legend(Libry)」「BlueChart(sviewer)」を選び、開始/終了ページ・prefix・
 # 保存先・ページ送り方向を入力して、表示中のページを指定範囲の連番PNGとして保存する。
 #
-#   - Kindle    : Amazon Kindleアプリ（com.amazon.Lassen）の表示ページを撮影し、
-#                 crop_black_borders で上部バー等を除外する。
+#   - Kindle    : Amazon Kindleアプリ（com.amazon.Lassen）の表示ページを撮影する。1枚目でページの
+#                 矩形を検出し（crop_black_borders）、以降はその矩形だけを撮る。全画面表示の
+#                 縦長ページ（スマホ版など・左右が黒）はページ部分だけを保存する。終了ページを
+#                 end にすると、ページが変わらなくなるまで（最後まで）撮る。
 #   - Legend    : Chrome上のLibryビューア（https://app.libry.jp/...）の表示ページを、
 #                 JavaScriptで取得した画面矩形どおりに撮影し、page_click で余白を実クリックして送る。
 #   - BlueChart : Chrome上のsviewerビューア（https://sviewer.jp/books/viewer.html...）。
@@ -30,6 +32,17 @@ CLICK_SRC_CANDIDATES=("$SCRIPT_DIR/page_click.swift" "$SCRIPT_DIR/../legend_capt
 KINDLE_BUNDLE_ID="com.amazon.Lassen"
 CHROME_BUNDLE_ID="com.google.Chrome"
 MAX_CAPTURE_COUNT=500
+
+# ---- Kindle ---------------------------------------------------------------
+# 終了ページを end にしたとき（最後まで自動）の安全上限。--max-pages で変更できる。
+KINDLE_AUTO_MAX_DEFAULT=3000
+# 描画が落ち着いたかの確認: この間隔で撮り直し、連続2回が同じ画像になったら保存する。
+KINDLE_STABLE_INTERVAL=0.3
+KINDLE_STABLE_TRIES=8
+# 「同じページ」とみなす差の上限（どれかの色成分が128を超えて違う画素の数）。
+# Kindleは同じページでも描き直すと画素がわずかに変わる（実測で差は最大76・この数は0）ので、
+# バイト一致では判定しない。別のページなら数十万画素、ページ番号だけ違っても数百画素は違う。
+KINDLE_SAME_PAGE_MAX_DIFF=50
 
 # BlueChart（sviewer）の標準ウインドウサイズ。
 # 取り込み時期をまたいでも解像度・余白を揃えるため、キャプチャ開始前に必ずこの大きさに設定する。
@@ -86,6 +99,7 @@ usage() {
 使い方:
   reader_capture                        会話形式で順に入力（推奨）
   reader_capture kindle 188 220    [オプション]
+  reader_capture kindle 1 end      （Kindle: 表示中のページから最後まで。ページが変わらなくなったら止まる）
   reader_capture legend 332 449 --book 1a --section honpen
   reader_capture bluechart 515 594 --book 1a --section honpen
 
@@ -94,7 +108,7 @@ usage() {
   2. どの本か（数学I+A / 数学II+B / 数学III+C）※Legend・BlueChart
   3. どの部分か（本編 / 別冊問題編 / 解答編 / 巻頭）※Legend・BlueChart
      → 2と3から prefix と保存先を自動で決めるので、フルパスを打つ必要はありません。
-  4. 開始ページ / 終了ページ
+  4. 開始ページ / 終了ページ（Kindleは Enter だけで「最後まで」）
   5. ページ送り方向（right / left）※BlueChartは不要なので聞きません
 省略した項目だけを質問し、指定済みの項目は質問しません。
 --output を明示したときは 2・3 を聞かず、そのフォルダに保存します。
@@ -115,9 +129,11 @@ usage() {
   -s, --section NAME     honpen / problems / answers / intro
   -d, --delay SEC        ページ送り後の待機秒数（Kindle既定1.3 / Legend既定1.2 / BlueChart既定0.8）
       --direction DIR    right または left（BlueChartでは使いません）
-      --mode MODE        （Kindleのみ）page または margin（既定: margin）
-                         page  : 上部バーと検出可能な左右余白を除外
+      --mode MODE        （Kindleのみ）auto / page / margin（既定: auto）
+                         auto  : 左右に黒い余白があれば page、なければ margin
+                         page  : ページ部分だけ（全画面表示の縦長ページなど。上部バーと左右余白を除外）
                          margin: 上部バーだけ除外
+      --max-pages N      （Kindleのみ）終了ページを end にしたときの上限ページ数（既定3000）
       --countdown SEC    開始前の待機秒数（Kindle既定2 / Legend・BlueChart既定3）
       --check            （Legend/BlueChart）連携と座標の確認だけ行い保存しない
       --page-offset N    （BlueChartのみ）紙面ページ = 画像番号 − N（既定3）
@@ -157,6 +173,8 @@ WINDOW_BOUNDS=""
 SET_WINDOW=1
 BOOK_CODE=""
 SECTION_CODE=""
+MAX_PAGES=""
+UNTIL_END=0
 
 # 先頭の位置引数: モード（kindle/legend/bluechart）とページ番号
 if (( $# >= 1 )) && [[ "$1" != -* ]]; then
@@ -210,6 +228,9 @@ while (( $# > 0 )); do
       WINDOW_BOUNDS="$2"; SET_WINDOW=1; shift 2 ;;
     --no-window)
       SET_WINDOW=0; shift ;;
+    --max-pages)
+      (( $# >= 2 )) || fail "$1には整数を指定してください。"
+      MAX_PAGES="$2"; shift 2 ;;
     -h|--help)
       usage; exit 0 ;;
     *)
@@ -237,7 +258,8 @@ if [[ "$READER_MODE" == "kindle" ]]; then
   DEFAULT_PREFIX="kindle"
   [[ -n "$PAGE_DELAY" ]] || PAGE_DELAY="1.3"
   [[ -n "$COUNTDOWN"  ]] || COUNTDOWN="2"
-  [[ -n "$CAPTURE_MODE" ]] || CAPTURE_MODE="margin"
+  [[ -n "$CAPTURE_MODE" ]] || CAPTURE_MODE="auto"
+  [[ -n "$MAX_PAGES" ]] || MAX_PAGES="$KINDLE_AUTO_MAX_DEFAULT"
 elif [[ "$READER_MODE" == "bluechart" ]]; then
   DEFAULT_PREFIX="honpen"
   [[ -n "$PAGE_DELAY" ]] || PAGE_DELAY="0.8"
@@ -315,8 +337,13 @@ if (( CHECK_ONLY == 0 )); then
     START_PAGE="$START_REPLY"
   fi
   if [[ -z "$END_PAGE" ]]; then
-    read -r "END_REPLY?終了ページ: "
-    END_PAGE="$END_REPLY"
+    if [[ "$READER_MODE" == "kindle" ]]; then
+      read -r "END_REPLY?終了ページ（Enterで最後まで自動）: "
+      END_PAGE="${END_REPLY:-end}"
+    else
+      read -r "END_REPLY?終了ページ: "
+      END_PAGE="$END_REPLY"
+    fi
   fi
   if [[ -z "$FILE_PREFIX" ]]; then
     read -r "PREFIX_REPLY?ファイル名のprefix [$DEFAULT_PREFIX]: "
@@ -351,10 +378,20 @@ fi
 # ---- 共通の検証 -----------------------------------------------------------
 [[ "$DIRECTION" == "right" || "$DIRECTION" == "left" ]] || fail "ページ送り方向はrightまたはleftです。"
 
+# Kindle は終了ページに end（last / auto）を指定すると、ページが変わらなくなるまで撮る。
+if [[ "$READER_MODE" == "kindle" ]] && [[ "$END_PAGE" == (end|last|auto) ]]; then
+  UNTIL_END=1
+fi
+
 if (( CHECK_ONLY == 0 )); then
   [[ "$START_PAGE" =~ '^[0-9]+$' ]] || fail "開始ページは0以上の整数にしてください。"
-  [[ "$END_PAGE" =~ '^[0-9]+$' ]] || fail "終了ページは0以上の整数にしてください。"
-  (( END_PAGE >= START_PAGE )) || fail "終了ページは開始ページ以上にしてください。"
+  if (( UNTIL_END == 1 )); then
+    [[ "$MAX_PAGES" =~ '^[1-9][0-9]*$' ]] || fail "--max-pages は1以上の整数にしてください。"
+    END_PAGE=$(( START_PAGE + MAX_PAGES - 1 ))
+  else
+    [[ "$END_PAGE" =~ '^[0-9]+$' ]] || fail "終了ページは0以上の整数にしてください（Kindleは end で最後まで）。"
+    (( END_PAGE >= START_PAGE )) || fail "終了ページは開始ページ以上にしてください。"
+  fi
 fi
 [[ "$PAGE_DELAY" =~ '^[0-9]+([.][0-9]+)?$' ]] || fail "待機時間は0以上の数値にしてください。"
 [[ "$COUNTDOWN" =~ '^[0-9]+([.][0-9]+)?$' ]] || fail "開始前待機は0以上の数値にしてください。"
@@ -368,7 +405,9 @@ if [[ "$READER_MODE" == "bluechart" ]]; then
 fi
 
 CAPTURE_COUNT=$(( END_PAGE - START_PAGE + 1 ))
-(( CAPTURE_COUNT <= MAX_CAPTURE_COUNT )) || fail "一度に保存できるのは最大${MAX_CAPTURE_COUNT}ページです。"
+if (( UNTIL_END == 0 )); then
+  (( CAPTURE_COUNT <= MAX_CAPTURE_COUNT )) || fail "一度に保存できるのは最大${MAX_CAPTURE_COUNT}ページです（Kindleは終了ページを end にすると最後まで撮れます）。"
+fi
 
 # 保存先の正規化
 if [[ "$OUTPUT_DIR" == "~/"* ]]; then
@@ -394,16 +433,181 @@ fi
 
 # ==========================================================================
 # Kindle モード
+#
+# 1枚目だけウインドウ全体を撮ってページの矩形を検出し、以降はその矩形（ポイント）を
+# screencapture -R で直接撮る。全ページが同じ大きさになり、切り抜き直しも要らない。
+#   auto  : 左右に黒い余白があれば page、なければ margin（既定）
+#   page  : ページ部分だけ。全画面表示で縦長（スマホ版など）のページの左右が黒いときに効く
+#   margin: 上部バーだけ除外
+# 保存は「連続2回の撮影が同じ画像になってから」（ページ送りのアニメーション・描画途中を避ける）。
+# 前と同じページに見えたら、待ち直し → ページ送りの再送（2回）を試し、それでも変わらなければ
+# 終端とみなす（end 指定なら正常終了、範囲指定ならエラー）。
+# Kindleは全画面表示（別のデスクトップ）でもよい。前面にないときは毎ページ前面へ戻す。
 # ==========================================================================
+kindle_frontmost() {
+  /usr/bin/osascript -e 'tell application "System Events" to return ((exists process "Kindle") and (frontmost of process "Kindle"))' 2>/dev/null || print -- "false"
+}
+
+kindle_ensure_front() {
+  local attempt
+  for attempt in 1 2 3; do
+    [[ "$(kindle_frontmost)" == "true" ]] && return 0
+    print -- "  Kindleが前面にないので前面に戻します（${attempt}/3）"
+    /usr/bin/open -b "$KINDLE_BUNDLE_ID" || true
+    /bin/sleep 2
+  done
+  [[ "$(kindle_frontmost)" == "true" ]] || \
+    fail "Kindleを前面にできません。ほかのアプリを使っているなら、終わってから続きを撮ってください。"
+}
+
+kindle_window_rect() {
+  /usr/bin/osascript <<'APPLESCRIPT'
+tell application "System Events"
+    if not (exists process "Kindle") then error "Kindleが起動していません。"
+    tell process "Kindle"
+        if not (exists front window) then error "Kindleのウインドウがありません。"
+        set {windowX, windowY} to position of front window
+        set {windowWidth, windowHeight} to size of front window
+        return (windowX as text) & "," & (windowY as text) & "," & (windowWidth as text) & "," & (windowHeight as text)
+    end tell
+end tell
+APPLESCRIPT
+}
+
+kindle_send_key() {
+  /usr/bin/osascript - "$1" <<'APPLESCRIPT' >/dev/null
+on run argv
+    tell application "System Events" to key code ((item 1 of argv) as integer)
+end run
+APPLESCRIPT
+}
+
+# $1=保存先 $2=撮影矩形（ポイント x,y,幅,高さ） $3=作業用パス
+# 連続2回の撮影が同じ画像になるまで撮り直す。
+kindle_capture_stable() {
+  local dest="$1" region="$2" scratch="$3" tries=0
+  /usr/sbin/screencapture -x -o -R"$region" "$dest" || return 1
+  while (( tries < KINDLE_STABLE_TRIES )); do
+    /bin/sleep "$KINDLE_STABLE_INTERVAL"
+    /usr/sbin/screencapture -x -o -R"$region" "$scratch" || return 1
+    if /usr/bin/cmp -s -- "$dest" "$scratch"; then
+      /bin/rm -f -- "$scratch"
+      return 0
+    fi
+    /bin/mv -f -- "$scratch" "$dest"
+    tries=$(( tries + 1 ))
+  done
+  print -- "  注意: 描画が落ち着かないまま保存します"
+  return 0
+}
+
+# 画面に出ている通知（バナー・アラート）の数。数えられないときは 0。
+kindle_notification_count() {
+  /usr/bin/osascript -e 'tell application "System Events" to tell process "NotificationCenter" to return count windows' 2>/dev/null || print -- "0"
+}
+
+# 通知が出ていたら「閉じる」を押して消す。消えなければ中断する（ページに通知がかぶった画像を残さない）。
+kindle_clear_notifications() {
+  local attempt
+  for attempt in 1 2 3; do
+    (( $(kindle_notification_count) == 0 )) && return 0
+    print -- "  通知が画面に出ているので閉じます（${attempt}/3）"
+    /usr/bin/osascript <<'APPLESCRIPT' >/dev/null 2>&1
+tell application "System Events" to tell process "NotificationCenter"
+    repeat with w in windows
+        repeat with el in (entire contents of w)
+            try
+                repeat with a in (actions of el)
+                    set n to name of a
+                    if n contains "閉じる" or n contains "Close" or n contains "消去" or n contains "Clear" then perform a
+                end repeat
+            end try
+        end repeat
+    end repeat
+end tell
+APPLESCRIPT
+    /bin/sleep 1
+  done
+  (( $(kindle_notification_count) == 0 )) || \
+    fail "通知が画面から消えないので中断します。通知を閉じてから続きを撮ってください。"
+}
+
+# マウスが画面の上端にあると全画面でもメニューバーが出るので、Kindleのウインドウの中央へ移す。
+kindle_park_mouse() {
+  local -a w
+  w=( ${(s:,:)1} )
+  /usr/bin/osascript -l JavaScript -e "ObjC.import('CoreGraphics'); \$.CGWarpMouseCursorPosition({x:$(( w[1] + w[3] / 2 )),y:$(( w[2] + w[4] / 2 ))})" >/dev/null 2>&1 || true
+}
+
+# ページの位置・大きさが初回と同じか。通知・メニューバー・デスクトップが写ると変わる。
+# page モードはページ矩形（P）で比べる。margin モードは上部バーの位置（M）で比べる——
+# 撮る範囲はページ矩形に関係なく、表紙のように左右に余白のある画像ページと本文ページでは
+# ページ矩形が違って当然なので、P で比べると表紙から撮り始めたとき2ページ目以降が全部止まる。
+kindle_layout_same() {
+  local now
+  local -a n ref
+  /usr/sbin/screencapture -x -o -R"$WIN_RECT" "$CHECK" || return 1
+  if [[ "$EFFECTIVE_MODE" == "margin" ]]; then
+    now=$("$CROP_HELPER" "$CHECK" - --titlebar-only --print-rect 2>/dev/null) || return 1
+    ref=( $M )
+  else
+    now=$("$CROP_HELPER" "$CHECK" - --print-rect 2>/dev/null) || return 1
+    ref=( $P )
+  fi
+  n=( ${(s:,:)now} )
+  (( abs(n[1] - ref[1]) <= 4 && abs(n[2] - ref[2]) <= 4 && abs(n[3] - ref[3]) <= 4 && abs(n[4] - ref[4]) <= 4 )) && return 0
+  print -- "  ページの位置・大きさが初回と違います（初回 ${(j:,:)ref[1,4]} / 今回 ${now%,*,*}）"
+  return 1
+}
+
+# 前面・通知を確かめてから撮り、撮った直後に前面・通知・ページの位置をもう一度確かめる。
+# どれかがおかしければ、その1枚を捨てて撮り直す。3回続けばおかしな画像を残さず中断する。
+# （WIN_RECT / P / PAGE_PX / CHECK は do_kindle のローカル変数を参照する）
+kindle_capture_checked() {
+  local tries=0
+  while true; do
+    kindle_ensure_front
+    kindle_clear_notifications
+    kindle_capture_stable "$1" "$2" "$3" || \
+      fail "画面を保存できません。ターミナルの画面収録権限を確認してください。"
+    if [[ "$(kindle_frontmost)" != "true" ]]; then
+      print -- "  撮影中にKindleが前面から外れました"
+    elif (( $(kindle_notification_count) > 0 )); then
+      print -- "  撮影中に通知が出ました"
+    elif kindle_layout_same; then
+      return 0
+    fi
+    tries=$(( tries + 1 ))
+    print -- "  この1枚は捨てて撮り直します（${tries}/3）"
+    (( tries < 3 )) || fail "画面の状態がおかしいまま直らないので中断します（前面のアプリ・通知・表示を確認してください）。"
+    kindle_park_mouse "$WIN_RECT"
+  done
+}
+
+# 2枚が同じページか（描き直しによるわずかな画素差は同じとみなす）
+kindle_same_page() {
+  local diff
+  diff=$("$CROP_HELPER" --compare "$1" "$2") || fail "画像の比較に失敗しました: $1 / $2"
+  (( diff <= KINDLE_SAME_PAGE_MAX_DIFF ))
+}
+
+KINDLE_WORK_DIR=""
+kindle_cleanup() { [[ -z "$KINDLE_WORK_DIR" ]] || /bin/rm -rf -- "$KINDLE_WORK_DIR"; }
+
 do_kindle() {
-  [[ "$CAPTURE_MODE" == "page" || "$CAPTURE_MODE" == "margin" ]] || fail "--modeはpageまたはmarginです。"
+  [[ "$CAPTURE_MODE" == (auto|page|margin) ]] || fail "--modeは auto / page / margin です。"
   [[ -x "$CROP_HELPER" ]] || fail "切り抜きプログラムが見つかりません: $CROP_HELPER"
+  zmodload zsh/mathfunc
 
   local KEY_CODE=124
   [[ "$DIRECTION" == "left" ]] && KEY_CODE=123
 
   print -- "Reader Capture — Kindle"
-  print -- "  範囲     : ${START_PAGE}〜${END_PAGE}（${CAPTURE_COUNT}ページ）"
+  if (( UNTIL_END == 1 )); then
+    print -- "  範囲     : ${START_PAGE}〜最後まで（ページが変わらなくなったら終了。上限${MAX_PAGES}ページ）"
+  else
+    print -- "  範囲     : ${START_PAGE}〜${END_PAGE}（${CAPTURE_COUNT}ページ）"
+  fi
   print -- "  保存先   : $OUTPUT_DIR"
   print -- "  接頭辞   : $FILE_PREFIX"
   print -- "  ページ送り: $DIRECTION"
@@ -415,65 +619,125 @@ do_kindle() {
   /usr/bin/open -b "$KINDLE_BUNDLE_ID" || fail "Amazon Kindleを起動できません。"
   /bin/sleep "$COUNTDOWN"
 
-  local RAW_PATH=""
-  cleanup() { [[ -z "$RAW_PATH" ]] || /bin/rm -f -- "$RAW_PATH"; }
-  trap cleanup EXIT INT TERM
+  # 放置して撮っている間にディスプレイやMacがスリープしないようにする（このスクリプトが終わるまで）
+  /usr/bin/caffeinate -d -i -w $$ &!
 
-  local PREVIOUS_OUTPUT=""
-  local page RECTANGLE OUTPUT_PATH PAGE_TEXT
+  KINDLE_WORK_DIR=$(/usr/bin/mktemp -d -t reader_kindle_capture)
+  trap kindle_cleanup EXIT INT TERM
+
+  local WIN_RECT FULL PAGE_PX MARGIN_PX NOW_PX EFFECTIVE_MODE REGION
+  local -a W P M R N
+  local -F scale
+  local rx ry rx2 ry2
+
+  kindle_ensure_front
+  # 前面へ切り替えた直後は、ウインドウやページがまだ動いている（デスクトップ切替・表紙の描き直し）。
+  # 途中の画面を基準にすると以降の毎ページ確認がすべて「初回と違う」で止まるので、
+  # ウインドウの位置とページの矩形が2回続けて同じになってから基準にする。
+  FULL="$KINDLE_WORK_DIR/full.png"
+  local prev_layout="" settle
+  for settle in 1 2 3 4 5 6 7 8; do
+    WIN_RECT=$(kindle_window_rect) || fail "Kindleを操作できません。ターミナルのアクセシビリティ権限を確認してください。"
+    kindle_park_mouse "$WIN_RECT"
+    kindle_clear_notifications
+    /bin/sleep 0.7
+    /usr/sbin/screencapture -x -o -R"$WIN_RECT" "$FULL" || \
+      fail "画面を保存できません。ターミナルの画面収録権限を確認してください。"
+    "$CROP_HELPER" --compare "$FULL" "$FULL" >/dev/null 2>&1 || \
+      fail "切り抜きプログラムが古い版です。~/dotfiles/scripts/install-reader-capture.sh を実行してください。"
+    PAGE_PX=$("$CROP_HELPER" "$FULL" - --print-rect) || \
+      fail "ページ領域を検出できません。Kindleにページが表示されているか確認してください。"
+    [[ "$prev_layout" == "$WIN_RECT/$PAGE_PX" ]] && break
+    prev_layout="$WIN_RECT/$PAGE_PX"
+    (( settle < 8 )) || fail "Kindleの表示が落ち着かないので中断します（ウインドウを動かしていないか確認してください）。"
+  done
+  W=( ${(s:,:)WIN_RECT} )
+  MARGIN_PX=$("$CROP_HELPER" "$FULL" - --titlebar-only --print-rect) || \
+    fail "上部バーの位置を検出できません。"
+  P=( ${(s:,:)PAGE_PX} )
+  M=( ${(s:,:)MARGIN_PX} )
+
+  EFFECTIVE_MODE="$CAPTURE_MODE"
+  if [[ "$EFFECTIVE_MODE" == "auto" ]]; then
+    # ページ幅がウインドウ幅の9割未満なら、左右に黒い余白がある（全画面の縦長ページなど）
+    if (( P[3] * 10 < P[5] * 9 )); then EFFECTIVE_MODE="page"; else EFFECTIVE_MODE="margin"; fi
+  fi
+  if [[ "$EFFECTIVE_MODE" == "page" ]]; then R=( $P[1,4] ); else R=( $M[1,4] ); fi
+
+  # 画素（Retinaは2倍）→ ポイント。ページは外側に丸め、margin の上端は上部バーを残さないよう内側に丸める。
+  scale=$(( P[5] * 1.0 / W[3] ))
+  rx=$(( W[1] + int(floor(R[1] / scale)) ))
+  if [[ "$EFFECTIVE_MODE" == "page" ]]; then
+    ry=$(( W[2] + int(floor(R[2] / scale)) ))
+  else
+    ry=$(( W[2] + int(ceil(R[2] / scale)) ))
+  fi
+  rx2=$(( W[1] + int(ceil((R[1] + R[3]) / scale)) ))
+  ry2=$(( W[2] + int(ceil((R[2] + R[4]) / scale)) ))
+  REGION="${rx},${ry},$(( rx2 - rx )),$(( ry2 - ry ))"
+  print -- "  採用     : ${EFFECTIVE_MODE}（ページ検出 ${PAGE_PX%,*,*}px / 撮影矩形 ${REGION}pt）"
+
+  local CANDIDATE="$KINDLE_WORK_DIR/candidate.png" SCRATCH="$KINDLE_WORK_DIR/scratch.png" CHECK="$KINDLE_WORK_DIR/check.png"
+  local PREVIOUS_OUTPUT="" OUTPUT_PATH="" PAGE_TEXT=""
+  local page SAVED=0 END_REACHED=0 resend=0
 
   for (( page = START_PAGE; page <= END_PAGE; page++ )); do
-    RECTANGLE=$(/usr/bin/osascript <<'APPLESCRIPT'
-tell application "System Events"
-    if not (exists process "Kindle") then error "Kindleが起動していません。"
-    tell process "Kindle"
-        set frontmost to true
-        if not (exists front window) then error "Kindleのウインドウがありません。"
-        set {windowX, windowY} to position of front window
-        set {windowWidth, windowHeight} to size of front window
-        return (windowX as text) & "," & (windowY as text) & "," & (windowWidth as text) & "," & (windowHeight as text)
-    end tell
-end tell
-APPLESCRIPT
-    ) || fail "Kindleを操作できません。ターミナルのアクセシビリティ権限を確認してください。"
+    kindle_capture_checked "$CANDIDATE" "$REGION" "$SCRATCH"
+
+    if [[ -n "$PREVIOUS_OUTPUT" ]] && kindle_same_page "$PREVIOUS_OUTPUT" "$CANDIDATE"; then
+      # 描画が遅れているだけかもしれないので、少し待って撮り直す
+      /bin/sleep 1.5
+      kindle_capture_checked "$CANDIDATE" "$REGION" "$SCRATCH"
+      resend=0
+      while kindle_same_page "$PREVIOUS_OUTPUT" "$CANDIDATE" && (( resend < 2 )); do
+        resend=$(( resend + 1 ))
+        print -- "  前と同じページのままです。ページ送りを再送します（${resend}/2）"
+        kindle_ensure_front
+        kindle_send_key "$KEY_CODE"
+        /bin/sleep "$PAGE_DELAY"
+        kindle_capture_checked "$CANDIDATE" "$REGION" "$SCRATCH"
+      done
+      if kindle_same_page "$PREVIOUS_OUTPUT" "$CANDIDATE"; then
+        END_REACHED=1
+        break
+      fi
+    fi
 
     printf -v PAGE_TEXT '%04d' "$page"
     OUTPUT_PATH="$OUTPUT_DIR/${FILE_PREFIX}_p${PAGE_TEXT}.png"
-    RAW_PATH=$(/usr/bin/mktemp -t reader_kindle_capture)
-
-    /usr/sbin/screencapture -x -o -R"$RECTANGLE" "$RAW_PATH" || \
-      fail "画面を保存できません。ターミナルの画面収録権限を確認してください。"
-
-    if [[ "$CAPTURE_MODE" == "page" ]]; then
-      "$CROP_HELPER" "$RAW_PATH" "$OUTPUT_PATH" || fail "ページ領域の自動切り抜きに失敗しました。"
-    else
-      "$CROP_HELPER" "$RAW_PATH" "$OUTPUT_PATH" --titlebar-only || fail "上部バーの除外に失敗しました。"
-    fi
-    /bin/rm -f -- "$RAW_PATH"
-    RAW_PATH=""
-
+    [[ ! -e "$OUTPUT_PATH" ]] || fail "同名ファイルが既にあります（上書きしません）: $OUTPUT_PATH"
+    /bin/mv -f -- "$CANDIDATE" "$OUTPUT_PATH"
     [[ -s "$OUTPUT_PATH" ]] || fail "PNGの保存に失敗しました: $OUTPUT_PATH"
-
-    if [[ -n "$PREVIOUS_OUTPUT" ]] && /usr/bin/cmp -s -- "$PREVIOUS_OUTPUT" "$OUTPUT_PATH"; then
-      /bin/rm -f -- "$OUTPUT_PATH"
-      fail "前ページと同じ画像になりました。終端またはページ送り方向を確認してください。"
+    SAVED=$(( SAVED + 1 ))
+    if (( UNTIL_END == 1 )); then
+      print -- "[${SAVED}] $OUTPUT_PATH"
+    else
+      print -- "[${SAVED}/${CAPTURE_COUNT}] $OUTPUT_PATH"
     fi
-
-    print -- "[$(( page - START_PAGE + 1 ))/${CAPTURE_COUNT}] $OUTPUT_PATH"
     PREVIOUS_OUTPUT="$OUTPUT_PATH"
 
     if (( page < END_PAGE )); then
-      /usr/bin/osascript - "$KEY_CODE" <<'APPLESCRIPT' >/dev/null
-on run argv
-    tell application "System Events" to key code ((item 1 of argv) as integer)
-end run
-APPLESCRIPT
+      kindle_ensure_front
+      kindle_send_key "$KEY_CODE"
       /bin/sleep "$PAGE_DELAY"
     fi
   done
 
+  kindle_cleanup
   trap - EXIT INT TERM
-  print -- "完了: ${CAPTURE_COUNT}ページを保存しました。"
+
+  if (( END_REACHED == 1 )); then
+    if (( UNTIL_END == 1 )); then
+      print -- "完了: ページが変わらなくなったので最後のページとみなしました。${SAVED}ページを保存しました（p$(printf '%04d' "$START_PAGE")〜p$(printf '%04d' $(( START_PAGE + SAVED - 1 )))）。"
+      return 0
+    fi
+    fail "ページが変わらなくなりました（${SAVED}ページ保存済み）。終端・ページ送り方向・待機時間を確認してください。"
+  fi
+  if (( UNTIL_END == 1 )); then
+    print -- "中断: 上限の${MAX_PAGES}ページに達しました。続きは開始ページを $(( START_PAGE + SAVED )) にして撮ってください。"
+  else
+    print -- "完了: ${SAVED}ページを保存しました。"
+  fi
 }
 
 # ==========================================================================

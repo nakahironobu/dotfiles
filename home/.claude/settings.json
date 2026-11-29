@@ -1,6 +1,5 @@
 {
   "permissions": {
-    "defaultMode": "auto",
     "allow": [
       "Bash(curl -s 'http://localhost:5001/api/filter-options')",
       "Bash(python3 -c \"import json,sys; d=json.load\\(sys.stdin\\); items = d['item_list']; [print\\(f'{i[\\\\\"chapter_num\\\\\"]} / {i[\\\\\"item_num\\\\\"]} / {i[\\\\\"item_title\\\\\"]}'\\) for i in items if '演習' in i['item_title']]\")",
@@ -87,36 +86,54 @@
       "Bash(python3 -c \"from playwright.sync_api import sync_playwright; print\\('ok'\\)\")",
       "Bash(python3 -m playwright install chromium --quiet)"
     ],
+    "defaultMode": "auto",
     "additionalDirectories": [
       "/private/tmp"
     ]
   },
-  "enabledPlugins": {
-    "vercel@claude-plugins-official": true
+  "model": "opus",
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash '/Users/hironobu/.claude/hooks/herdr-agent-state.sh' session",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
   },
-  "effortLevel": "xhigh",
-  "tui": "fullscreen",
-  "theme": "dark-ansi",
-  "agentPushNotifEnabled": true,
-  "skipAutoPermissionPrompt": true,
   "statusLine": {
     "type": "command",
     "command": "~/.claude/statusline.sh",
     "padding": 0,
     "refreshInterval": 60
   },
-  "hooks": {
-    "SessionStart": [
-      {
-        "hooks": [
-          {
-            "command": "bash '/Users/hironobu/.claude/hooks/herdr-agent-state.sh' session",
-            "timeout": 10,
-            "type": "command"
-          }
-        ],
-        "matcher": "*"
-      }
-    ]
-  }
+  "enabledPlugins": {
+    "vercel@claude-plugins-official": true,
+    "swift-lsp@claude-plugins-official": true
+  },
+  "effortLevel": "xhigh",
+  "modelSettings": {
+    "claude-fable-5-1": {
+      "effortLevel": "xhigh",
+      "autoCompactWindow": 400000
+    },
+    "claude-opus-5": {
+      "effortLevel": "xhigh",
+      "autoCompactWindow": 400000
+    },
+    "claude-opus-5-5": {
+      "autoCompactWindow": 400000
+    }
+  },
+  "autoCompactWindow": 700000,
+  "tui": "fullscreen",
+  "skipWorkflowUsageWarning": true,
+  "theme": "dark-ansi",
+  "agentPushNotifEnabled": true,
+  "skipAutoPermissionPrompt": true
 }
