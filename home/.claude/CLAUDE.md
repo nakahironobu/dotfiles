@@ -3,7 +3,11 @@
 ## 環境（マシン構成）
 
 - **開発と常時稼働は Ubuntu**（hiro-ubuntu・192.168.0.25）。開発は `~/Projects/Dev/`、稼働中のアプリは `~/Projects/Server/`（systemd）、旧物は `~/Projects/_old/`。常時起動で、外出時は Remote Control で外から操作する。`~/Projects` は毎晩3時に Synology（NetBackup）へバックアップ。
-- **M4 は計算役（文字起こし）**：mlx-whisper など Apple Silicon が要る処理だけを担う。`~/Projects` は `record_videos` 以外を持たない（2026-11-29 整理）。
+- **⚠ 作業はすべて Ubuntu で完結させる。M4（ほかの Mac も）は、本人が「M4 で」と名指ししたときだけ使う。**
+  - ssh m4・M4 上のファイルやコマンドはもちろん、**Claude in Chrome も Ubuntu（Linux）の Chrome を使う**。Mac の Chrome（macOS）が既定で選ばれていることがあるので、Chrome を使う前に `list_connected_browsers` で Linux の方を `select_browser` する。サインイン画面が出たら、まず「Mac の Chrome を触っていないか」を疑う。
+  - 本人に断りなく M4 を前提にした案（「M4 を起こして」「M4 で処理」など）を出さない。必要に見えても、Ubuntu でできる方法を先に探す。
+  - 経緯（2026-12-05）：Mac の Chrome を操作したまま「GitHub にサインインして」と頼み続け、Ubuntu の Chrome でサインイン済みの本人とかみ合わなかった。
+- **M4 は計算役（文字起こし）**：mlx-whisper など Apple Silicon が要る処理だけを担う（これも本人の指示があるときだけ）。`~/Projects` は `record_videos` 以外を持たない（2026-11-29 整理）。
 - **録画は M1** で行う。
 - dotfiles（`nakahironobu/dotfiles`）と Claude 横断設定（CLAUDE.md・skills）は Ubuntu・M4・M1 で共有する。ただし `~/.claude/settings.json` は Mac 専用の設定を含むため、Ubuntu ではリンクせず独自に持つ。
 - **iMac は開発に使わない**：子供の閲覧用。SSD 容量が大きいので Google Drive 共有フォルダの「置き場」として使っているだけ。
